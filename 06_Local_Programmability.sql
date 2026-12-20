@@ -4,7 +4,18 @@ GO
 CREATE OR ALTER TRIGGER dbo.TR_ShipmentEvent_ValidateSite ON dbo.ShipmentEvent AFTER INSERT AS
 BEGIN
  SET NOCOUNT ON;
- IF EXISTS (SELECT 1 FROM inserted i JOIN dbo.Shipment s ON s.ShipmentID=i.ShipmentID WHERE i.SiteID NOT IN (s.OriginSiteID,s.CurrentSiteID))
+ IF EXISTS (
+  SELECT 1
+  FROM inserted i
+  JOIN dbo.Shipment s ON s.ShipmentID=i.ShipmentID
+  WHERE i.SiteID NOT IN (s.OriginSiteID,s.CurrentSiteID)
+    AND NOT EXISTS (
+     SELECT 1 FROM LOGISTICS_CENTER.dbo.ShipmentHandover h
+     WHERE h.ShipmentID=i.ShipmentID
+       AND h.HandoverStatus IN ('REQUESTED','ACCEPTED')
+       AND i.SiteID IN (h.FromSiteID,h.ToSiteID)
+    )
+ )
  BEGIN; THROW 51001, 'Event site must be the shipment origin or current responsible site.', 1; END;
 END;
 GO
@@ -60,8 +71,10 @@ BEGIN
 END;
 GO
 /* Example calls (uncomment and use valid sample/customer/site values):
-EXEC dbo.usp_CreateShipment 'SHP-N-TEST',1,'NOR',N'Đà Nẵng',DATEADD(day,2,SYSUTCDATETIME()),5.0;
+DECLARE @ExpectedDeliveryAt datetime2(0)=DATEADD(day,2,SYSUTCDATETIME());
+DECLARE @NewDeadline datetime2(0)=DATEADD(day,3,SYSUTCDATETIME());
+EXEC dbo.usp_CreateShipment 'SHP-N-TEST',1,'NOR',N'Đà Nẵng',@ExpectedDeliveryAt,5.0;
 EXEC dbo.usp_RecordShipmentEvent 'SHP-N-TEST','NOR','IN_TRANSIT',N'Xe rời kho',NULL,NULL,NULL;
-EXEC dbo.usp_UpdateDeliveryDeadline 'SHP-N-TEST',DATEADD(day,3,SYSUTCDATETIME());
+EXEC dbo.usp_UpdateDeliveryDeadline 'SHP-N-TEST',@NewDeadline;
 EXEC dbo.usp_SiteShipmentSummary;
 */
