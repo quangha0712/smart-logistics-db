@@ -10,7 +10,7 @@ Portbase chỉ là ví dụ về chia sẻ dữ liệu logistics giữa nhiều 
 
 - Bốn site logic: trung tâm `CTR`, kho Bắc `NOR`, kho Trung `CEN`, kho Nam `SOU`.
 - Ba kho vùng là nơi ghi chính vận đơn đang thuộc trách nhiệm của kho. Trung tâm điều phối đọc và tổng hợp dữ liệu; danh mục dùng chung được phân phối tới kho.
-- Một vận đơn chỉ thuộc một mảnh ngang tại một thời điểm. Khi chuyển kho, nghiệp vụ cần chuyển quyền sở hữu/cập nhật theo transaction và ghi sự kiện bàn giao. Bản demo mẫu chủ yếu minh họa dữ liệu site-owned; quy trình chuyển quyền giữa database cần được nhóm triển khai/diễn giải khi mở rộng.
+- Một vận đơn chỉ thuộc một mảnh ngang tại một thời điểm. Trong profile `_Local`, procedure bàn giao tạo yêu cầu tại trung tâm; kho nhận xác nhận thì một transaction trên cùng SQL Server chuyển `Shipment`, `Package` và lịch sử `ShipmentEvent` sang database kho nhận, ghi sự kiện tiếp nhận và cập nhật audit. Demo hiện yêu cầu vận đơn không còn liên kết trong `TripShipment`; liên kết/chuyến không được chuyển theo. Yêu cầu đang chờ có thể hủy để trả trạng thái về kho gửi. Profile nhiều instance chưa hỗ trợ chuyển quyền atomic; cần dùng quy trình staged/outbox và đối soát khi mở rộng.
 - “Thông minh” ở phạm vi đồ án là cảnh báo quy tắc (quá hạn, chậm cập nhật, tồn tại kho lâu), không tuyên bố có AI tối ưu tuyến.
 - Script dùng UTC cho mốc thời gian để thống nhất dữ liệu giữa site.
 - Site và số lượng database có thể thay đổi theo yêu cầu thực tế của giảng viên.
@@ -85,11 +85,14 @@ Yêu cầu: SQL Server 2019+ (khuyến nghị SQL Server 2022) và SSMS. Dùng t
 3. Chạy `02_Seed_Data.sql` một lần để tạo danh mục chung tại trung tâm và sao chép danh mục mẫu sang ba database kho.
 4. Chạy `03_Site_Sample_Data.sql` để nạp vận đơn/chuyến/sự kiện minh họa.
 5. **Nếu chọn profile multi-instance:** dừng chuỗi cài local tại đây và làm theo `multi_instance_same_host/README_MultiInstance.md`; không chạy chung các script seed local. Nếu chọn local demo, bỏ qua Linked Server và tiếp tục các bước `_Local` bên dưới.
-6. Chạy `06_Local_Programmability.sql` để cài view, trigger và stored procedure trong `LOGISTICS_NORTH`. Muốn có thủ tục tại kho khác, đổi dòng `USE LOGISTICS_NORTH` trong script sang database tương ứng rồi chạy lại.
-7. Chạy `05_Distributed_Queries_Local.sql` trên cùng instance để demo truy vấn qua ba database kho.
-8. Chạy `09_Center_Snapshot_Sync_Local.sql` để tạo thủ tục đồng bộ; thực thi `EXEC LOGISTICS_CENTER.dbo.usp_RefreshShipmentSnapshot;`.
-9. Chạy `07_Fragmentation_Checks_Local.sql` để đối chiếu các mảnh và tái thiết dọc.
-10. Tùy chọn, chỉnh `08_Permissions_Template.sql`, tạo login/user theo môi trường rồi cấp role tối thiểu.
+6. Chạy `11_Shipment_Handover_Local.sql` để tạo bảng audit bàn giao và các procedure yêu cầu/tiếp nhận/hủy. Script này chỉ dành cho profile `_Local` trên một instance.
+7. Chạy `06_Local_Programmability.sql` để cài view, trigger và stored procedure trong `LOGISTICS_NORTH`. Muốn có thủ tục tại kho khác, đổi dòng `USE LOGISTICS_NORTH` trong script sang database tương ứng rồi chạy lại.
+8. Chạy `05_Distributed_Queries_Local.sql` trên cùng instance để demo truy vấn qua ba database kho.
+9. Chạy `09_Center_Snapshot_Sync_Local.sql` để tạo thủ tục đồng bộ; thực thi `EXEC LOGISTICS_CENTER.dbo.usp_RefreshShipmentSnapshot;`.
+10. Chạy `12_Java_Scheduled_Jobs_Local.sql` để tạo hàng đợi job, cấu hình lịch và thủ tục quét cảnh báo quá hạn.
+11. Chạy `13_External_Interface_Demo_Local.sql` để tạo inbox tích hợp và nạp payload JSON mô phỏng từ đối tác.
+12. Chạy `07_Fragmentation_Checks_Local.sql` để đối chiếu các mảnh và tái thiết dọc.
+13. Tùy chọn, chỉnh `08_Permissions_Template.sql`, tạo login/user theo môi trường rồi cấp role tối thiểu.
 
 Mở từng file trong SSMS, kết nối đúng SQL Server instance, nhấn **Execute (F5)**. Script tự `USE` database cần thao tác. Chạy từng file một, theo đúng thứ tự; không bôi đen chỉ một phần trừ khi đang demo từng câu. Trong cấu hình một instance, dùng các file `_Local` cho query, kiểm tra phân mảnh và đồng bộ; không cần thiết lập Linked Server.
 
@@ -113,6 +116,33 @@ Mở từng file trong SSMS, kết nối đúng SQL Server instance, nhấn **Ex
 
 `09_Center_Snapshot_Sync_Local.sql` cung cấp đồng bộ báo cáo một chiều bằng database 3-part names. `09_Center_Snapshot_Sync.sql` là bản Linked Server cho nhiều instance. `10_Create_Sync_Job_Agent_Template.sql` lên lịch chạy thủ tục (không dùng được trên Express).
 
+### Java scheduled jobs (profile một instance)
+
+`12_Java_Scheduled_Jobs_Local.sql` tạo hai job trong `LOGISTICS_CENTER`: `REFRESH_SNAPSHOT` gọi `usp_RefreshShipmentSnapshot` mỗi 60 giây và `SCAN_OVERDUE` gọi `usp_ScanOverdueShipmentAlerts` mỗi 30 giây. Các khoảng lịch có thể đổi tại `dbo.JobDefinition`. Java chỉ poll hàng đợi, claim job và gọi procedure theo `JobCode`; việc đọc/ghi nghiệp vụ chạy hoàn toàn trong SQL Server. Hàng đợi lưu trạng thái lịch sử và lease 10 phút để job đang chạy có thể được nhận lại sau khi worker dừng bất thường.
+
+Yêu cầu JDK 17+ và Maven. Từ thư mục `java-job-runner`, đặt mật khẩu SQL Server qua biến môi trường `DB_PASSWORD` (tùy chọn `DB_USER`, `DB_URL`, `JOB_POLL_SECONDS`) rồi chạy:
+
+```powershell
+$env:DB_PASSWORD = 'your-sql-password'
+mvn compile exec:java
+```
+
+Mặc định kết nối `localhost:14331` tới `LOGISTICS_CENTER`, phù hợp container demo hiện tại. Có thể sửa lịch chạy trực tiếp trong SQL, ví dụ:
+
+```sql
+UPDATE LOGISTICS_CENTER.dbo.JobDefinition
+SET IntervalSeconds = 10, NextRunAtUtc = SYSUTCDATETIME()
+WHERE JobCode = 'SCAN_OVERDUE';
+```
+
+Theo dõi kết quả bằng `SELECT JobQueueID,JobCode,Status,Attempt,StartedAtUtc,FinishedAtUtc,ResultNote FROM LOGISTICS_CENTER.dbo.JobQueue ORDER BY JobQueueID DESC;` và `SELECT * FROM LOGISTICS_CENTER.dbo.ShipmentAlert WHERE IsActive=1;`. Không chạy script điều phối job trong profile nhiều instance; các procedure hiện dùng tên database 3 phần trên cùng SQL Server.
+
+### Demo dữ liệu nhận từ hệ thống ngoài
+
+`13_External_Interface_Demo_Local.sql` mô phỏng đối tác gọi API gửi JSON vào `LOGISTICS_CENTER.dbo.ExternalShipmentInbox`. Mỗi message được định danh bằng `(PartnerCode, MessageID)` để chống nhận trùng. Procedure `usp_ProcessExternalShipmentInbox` parse và validate JSON, đổi mốc ISO-8601 sang `datetime2`, sau đó tạo/cập nhật `Shipment`, thêm `Package` và `ShipmentEvent` tại database kho. Nếu mã vận đơn đã thuộc kho khác, phải đi qua workflow bàn giao; inbox sẽ lưu message bị từ chối để đối soát.
+
+Script mẫu tự gửi 3 message: hai message hợp lệ tạo vận đơn `EXT-N-2026-001` và `EXT-C-2026-002`, một message dùng CustomerID không tồn tại để demo trạng thái `REJECTED`. Xem log tại `SELECT InboxID,PartnerCode,MessageID,ProcessStatus,ResultMessage FROM LOGISTICS_CENTER.dbo.ExternalShipmentInbox ORDER BY InboxID;`. Chạy lại script không tạo trùng message do khóa đối tác/message; để gửi message thử mới, gọi `usp_ReceiveExternalShipmentMessage` với MessageID khác rồi chạy `usp_ProcessExternalShipmentInbox`.
+
 Các câu lệnh là minh họa. Khi Linked Server chưa cấu hình, thay 4-part names bằng `DatabaseName.dbo.TableName` để chạy trên cùng instance.
 
 ## 8. Kịch bản demo trên SSMS (5–10 phút)
@@ -122,7 +152,7 @@ Các câu lệnh là minh họa. Khi Linked Server chưa cấu hình, thay 4-par
 1. Mở SSMS và kết nối SQL Server Database Engine bằng Windows Authentication hoặc tài khoản SQL của bạn.
 2. Trong Object Explorer, xác nhận server/instance đang kết nối đúng; chỉ cần quyền tạo database khi cài lần đầu.
 3. Chạy lần lượt `00_Create_Databases.sql`, `01_Create_Schema.sql`, `02_Seed_Data.sql`, `03_Site_Sample_Data.sql` bằng F5. Chờ thông báo `Commands completed successfully` sau mỗi script.
-4. Chạy tiếp `06_Local_Programmability.sql`, `05_Distributed_Queries_Local.sql`, `09_Center_Snapshot_Sync_Local.sql`, rồi `07_Fragmentation_Checks_Local.sql`.
+4. Chạy tiếp `11_Shipment_Handover_Local.sql`, `06_Local_Programmability.sql`, `05_Distributed_Queries_Local.sql`, `09_Center_Snapshot_Sync_Local.sql`, `12_Java_Scheduled_Jobs_Local.sql`, `13_External_Interface_Demo_Local.sql`, rồi `07_Fragmentation_Checks_Local.sql`.
 5. Trong Object Explorer bấm Refresh ở Databases; cần thấy `LOGISTICS_CENTER`, `LOGISTICS_NORTH`, `LOGISTICS_CENTRAL`, `LOGISTICS_SOUTH`.
 
 Nếu SSMS báo database đã tồn tại khi chạy lại, đây là bộ script cài lần đầu. Dùng database mới hoặc xóa riêng các database demo rồi chạy lại; việc xóa sẽ mất dữ liệu trong chúng. Không chạy lặp `01`–`03` trên dữ liệu đang cần giữ.
@@ -144,13 +174,15 @@ FROM LOGISTICS_SOUTH.dbo.Shipment;
 ```
 
 3. **Chạy truy vấn phân tán:** mở `05_Distributed_Queries_Local.sql`, chạy Q1–Q4 và giải thích Q2/Q4 chỉ đưa số liệu tổng hợp từ mỗi kho về trung tâm.
-4. **Demo quy trình nghiệp vụ:** chạy ví dụ dưới đây để tạo một vận đơn tại kho Bắc, ghi sự kiện rời kho, rồi xem lịch sử:
+4. **Demo quy trình nghiệp vụ:** tạo vận đơn tại kho Bắc, ghi sự kiện rời kho, rồi yêu cầu kho Trung tiếp nhận:
 
 ```sql
+DECLARE @ExpectedDeliveryAt datetime2(0) = DATEADD(day, 2, SYSUTCDATETIME());
+
 EXEC LOGISTICS_NORTH.dbo.usp_CreateShipment
   @ShipmentID='SHP-N-DEMO-01', @CustomerID=1, @SiteID='NOR',
   @DestinationText=N'Đà Nẵng',
-  @ExpectedDeliveryAt=DATEADD(day,2,SYSUTCDATETIME()), @DeclaredWeightKg=4.5;
+  @ExpectedDeliveryAt=@ExpectedDeliveryAt, @DeclaredWeightKg=4.5;
 
 EXEC LOGISTICS_NORTH.dbo.usp_RecordShipmentEvent
   @ShipmentID='SHP-N-DEMO-01', @SiteID='NOR', @StatusCode='IN_TRANSIT',
@@ -161,9 +193,23 @@ FROM LOGISTICS_NORTH.dbo.Shipment s
 JOIN LOGISTICS_NORTH.dbo.ShipmentEvent e ON e.ShipmentID=s.ShipmentID
 WHERE s.ShipmentID='SHP-N-DEMO-01'
 ORDER BY e.EventAt;
+
+DECLARE @HandoverID bigint;
+EXEC LOGISTICS_CENTER.dbo.usp_RequestShipmentHandover
+  @ShipmentID='SHP-N-DEMO-01', @ToSiteID='CEN',
+  @Note=N'Bàn giao vận đơn sang kho Trung', @HandoverID=@HandoverID OUTPUT;
+EXEC LOGISTICS_CENTER.dbo.usp_AcceptShipmentHandover
+  @HandoverID=@HandoverID, @Note=N'Kho Trung đã nhận hàng';
+
+SELECT ShipmentID,CurrentSiteID,CurrentStatus
+FROM LOGISTICS_CENTRAL.dbo.Shipment WHERE ShipmentID='SHP-N-DEMO-01';
+
+SELECT SiteID,StatusCode,EventAt,Note
+FROM LOGISTICS_CENTRAL.dbo.ShipmentEvent
+WHERE ShipmentID='SHP-N-DEMO-01' ORDER BY EventAt;
 ```
 
-5. **Demo đồng bộ báo cáo:** chạy `EXEC LOGISTICS_CENTER.dbo.usp_RefreshShipmentSnapshot;`, rồi kiểm tra `SELECT ShipmentID,CurrentStatus FROM LOGISTICS_CENTER.dbo.Shipment WHERE ShipmentID='SHP-N-DEMO-01';`. Giải thích đây là đồng bộ một chiều lên báo cáo; cập nhật vận đơn tại kho trước, sau đó mới chạy đồng bộ.
+5. **Demo đồng bộ báo cáo:** chạy `EXEC LOGISTICS_CENTER.dbo.usp_RefreshShipmentSnapshot;`, rồi kiểm tra `SELECT ShipmentID,CurrentSiteID,CurrentStatus FROM LOGISTICS_CENTER.dbo.Shipment WHERE ShipmentID='SHP-N-DEMO-01';`. Kết quả cần là site `CEN`, trạng thái `RECEIVED`. Giải thích snapshot chỉ đổi sau khi gọi procedure refresh.
 6. **Chứng minh phân mảnh:** chạy `07_Fragmentation_Checks_Local.sql`. Với seed ban đầu cần thấy `MissingFromFragments=0`, `NotInGlobalSnapshot=0`, `RowsOutsidePredicate=0` ở từng site và không có hàng nào được trả bởi truy vấn tìm khóa trùng. Sau khi tạo vận đơn demo, đồng bộ snapshot lại rồi chạy kiểm tra lần nữa.
 7. **Chứng minh phân mảnh dọc:** ở cuối script 07 có phép join `Customer` với `CustomerContact` bằng `CustomerID` để phục hồi dữ liệu khách hàng.
 8. **Chụp minh chứng:** chụp Object Explorer có bốn database, kết quả query Q1/Q2, lịch sử sự kiện, snapshot trung tâm và bảng kiểm tra phân mảnh; đưa vào Document/Present.
@@ -183,11 +229,14 @@ Với nhiều instance trên cùng máy, dùng đúng bộ `multi_instance_same_
 
 - `usp_CreateShipment` tạo vận đơn và sự kiện khởi tạo trong một transaction.
 - `usp_RecordShipmentEvent` cập nhật trạng thái/site chịu trách nhiệm và ghi sự kiện trong một transaction sau khi site nhận bàn giao.
+- `usp_RequestShipmentHandover` ghi yêu cầu bàn giao và sự kiện rời kho; kho gửi vẫn là chủ sở hữu cho tới khi kho nhận xác nhận.
+- `usp_AcceptShipmentHandover` chuyển vận đơn, kiện hàng và lịch sử sự kiện sang kho nhận trong transaction cục bộ; từ chối bàn giao nếu vận đơn còn liên kết trong `TripShipment`.
+- `usp_CancelShipmentHandover` hủy yêu cầu đang chờ và phục hồi trạng thái trước yêu cầu tại kho gửi.
 - `usp_UpdateDeliveryDeadline` cập nhật hạn giao; không xóa lịch sử sự kiện.
 - `vw_OverdueShipments` lọc vận đơn quá hạn tại site.
 - `usp_SiteShipmentSummary` tổng hợp trạng thái/trễ hạn trong site.
 - `usp_RefreshShipmentSnapshot` ở database trung tâm đồng bộ một chiều dữ liệu vận đơn cho báo cáo.
-- `TR_ShipmentEvent_ValidateSite` minh họa kiểm tra site phát sinh sự kiện có hợp lệ với site gốc/hiện tại. Khi hoàn thiện luồng bàn giao đa kho, điều chỉnh quy tắc này để chấp nhận site trung chuyển đã xác thực.
+- `TR_ShipmentEvent_ValidateSite` chấp nhận site gốc/hiện tại và các site có trong lịch sử bàn giao đã được ghi tại trung tâm, để giữ được sự kiện lịch sử khi chuyển vận đơn.
 - `08_Permissions_Template.sql` cấp quyền theo role, tránh mặc định `db_owner` cho người vận hành.
 - Index được tạo theo các truy vấn tra cứu vận đơn, timeline sự kiện, và danh sách chuyến theo site.
 
@@ -231,6 +280,7 @@ Project có các thành phần SQL để minh họa schema, phân mảnh, truy v
 | Cài đặt nhiều instance cùng một máy | `multi_instance_same_host/` |
 | Truy vấn liên database một instance / Linked Server nhiều instance | `05_*`, `04` |
 | Trigger, thủ tục tạo/cập nhật/nghiệp vụ, indexes, permissions | `01`, `06`, `08` |
+| Bàn giao vận đơn trong profile local | `11_Shipment_Handover_Local.sql` |
 | Kiểm tra tính đúng đắn, tối ưu | `07`, `05`, mục 9 README |
 | Câu 1–4 giữa kỳ | README mục 5, 7, 9, 10; chạy các query để chụp kết quả thật |
 
@@ -238,4 +288,4 @@ Project có các thành phần SQL để minh họa schema, phân mảnh, truy v
 
 Bộ nhiều instance đã có scripts cài đặt riêng theo site, tạo Linked Server và kiểm tra. Chúng chưa được thực thi trên instance của nhóm. Cấu hình bốn instance trên cùng máy vẫn cần cài/khởi động đủ service, đặt port và login; chạy `07_Test_Linked_Servers.sql` thành công trước khi báo cáo rằng kết nối đã hoạt động.
 
-Đây là bản mô phỏng học tập, không phải hệ thống vận tải production. Chưa có ứng dụng nhập liệu, xác thực người dùng cuối, tích hợp GPS thật, xử lý giao dịch phân tán bảo đảm atomic giữa các server, tự động giải quyết xung đột, hoặc replication liên tục. Cần thay tên site, SLA, quy tắc giao nhận, workload, dữ liệu mẫu và số liệu đo theo yêu cầu thực tế của nhóm. Không tắt firewall; chỉ mở kết nối cần thiết, giới hạn nguồn truy cập và dùng thông tin xác thực riêng.
+Đây là bản mô phỏng học tập, không phải hệ thống vận tải production. Luồng bàn giao hiện chỉ atomic trong profile `_Local`, nơi các database cùng một SQL Server instance; không dùng transaction này như bằng chứng atomic giữa nhiều instance. Profile nhiều instance cần thêm outbox/saga, retry và đối soát ownership. Chưa có ứng dụng nhập liệu, xác thực người dùng cuối, tích hợp GPS thật, tự động giải quyết xung đột hoặc replication liên tục. Cần thay tên site, SLA, quy tắc giao nhận, workload, dữ liệu mẫu và số liệu đo theo yêu cầu thực tế của nhóm. Không tắt firewall; chỉ mở kết nối cần thiết, giới hạn nguồn truy cập và dùng thông tin xác thực riêng.
